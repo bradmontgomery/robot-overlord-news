@@ -113,7 +113,7 @@ DEFAULT_TOPICS = (
     "minimax, minimax code, minimax design",
     "hugging face, transformers, sentence transformers",
     "groq",
-    "amazon, bedrock, nova, kiro, trainium",
+    "amazon, aws, bedrock, nova, ergo, kiro, trainium",
     "midjourney",
     "thinking machines, inkling, tinker",
     "stability.ai, stable diffusion, stable audio, stable video",
