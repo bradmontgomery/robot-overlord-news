@@ -25,7 +25,22 @@ import (
 //go:embed templates/* static/*
 var content embed.FS
 
-const pageSize = 20
+const (
+	pageSize = 20
+	// maxPage bounds ?page= so (page-1)*pageSize can't overflow and huge
+	// OFFSET scans can't be used to burn CPU.
+	maxPage = 1_000_000
+	// /api/present returns up to this many articles when no page is selected;
+	// ?limit= can lower (or raise, up to the max) it.
+	presentDefaultLimit = 2000
+	presentMaxLimit     = 2000
+)
+
+// siteBaseURL is the canonical public origin used to build absolute URLs
+// (RSS links). It is baked into the binary -- override at build time with
+// `go build -ldflags "-X main.siteBaseURL=https://example.test"` -- and is
+// never reconstructed from request headers, which clients can spoof.
+var siteBaseURL = "https://robot-overlord.news"
 
 type Article struct {
 	ID          int
@@ -133,7 +148,78 @@ func main() {
 		log.Fatalf("open db %s: %v", dbPath, err)
 	}
 
-	funcMap := template.FuncMap{
+	if err = loadTemplates(); err != nil {
+		log.Fatalf("parse templates: %v", err)
+	}
+
+	addr := "127.0.0.1:8080"
+	log.Printf("listening on http://%s  db=%s", addr, dbPath)
+	log.Fatal(newServer(addr, securityHeaders(newMux())).ListenAndServe())
+}
+
+// loadTemplates parses every embedded template once at startup. Extracted
+// from main so tests can initialize the same global templates.
+func loadTemplates() error {
+	funcMap := templateFuncs()
+
+	var err error
+	indexTmpl, err = template.New("").Funcs(funcMap).ParseFS(content,
+		"templates/base.html", "templates/index.html", "templates/histogram.html")
+	if err != nil {
+		return fmt.Errorf("parse index templates: %w", err)
+	}
+
+	statsTmpl, err = template.New("").Funcs(funcMap).ParseFS(content,
+		"templates/base.html", "templates/stats.html", "templates/histogram.html")
+	if err != nil {
+		return fmt.Errorf("parse stats templates: %w", err)
+	}
+	return nil
+}
+
+// newServer builds the HTTP server with defensive timeouts so slow clients
+// can't tie up connections or goroutines indefinitely.
+func newServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+}
+
+// newMux wires every route. Extracted from main so tests can exercise the
+// same routing table.
+func newMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", handleIndex)
+	mux.HandleFunc("/stats", handleStats)
+	mux.HandleFunc("/rss", handleRSS)
+	mux.HandleFunc("/api/present", handlePresent)
+	mux.Handle("/static/", noDirListing(http.FileServer(http.FS(content))))
+	for path, file := range metaFiles {
+		mux.HandleFunc(path, serveMeta(file))
+	}
+	return mux
+}
+
+// noDirListing hides http.FileServer's generated directory indexes (e.g.
+// /static/ and /static/meta/).
+func noDirListing(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func templateFuncs() template.FuncMap {
+	return template.FuncMap{
 		"markdown": func(s string) template.HTML {
 			var buf bytes.Buffer
 			if err := goldmark.Convert([]byte(s), &buf); err != nil {
@@ -169,12 +255,7 @@ func main() {
 				return t.Format("Jan 2")
 			}
 		},
-		"truncate": func(s string, n int) string {
-			if len(s) <= n {
-				return s
-			}
-			return s[:n] + "…"
-		},
+		"truncate": truncate,
 		"formatTime": func(s string) string {
 			t, err := time.Parse(time.RFC3339Nano, s)
 			if err != nil {
@@ -210,32 +291,19 @@ func main() {
 			return "?" + v.Encode(), nil
 		},
 	}
+}
 
-	indexTmpl, err = template.New("").Funcs(funcMap).ParseFS(content,
-		"templates/base.html", "templates/index.html", "templates/histogram.html")
-	if err != nil {
-		log.Fatalf("parse index templates: %v", err)
+// truncate shortens s to at most n runes, appending an ellipsis when it
+// actually cuts. Rune-aware so multi-byte characters are never split.
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
 	}
-
-	statsTmpl, err = template.New("").Funcs(funcMap).ParseFS(content,
-		"templates/base.html", "templates/stats.html", "templates/histogram.html")
-	if err != nil {
-		log.Fatalf("parse stats templates: %v", err)
+	if n <= 0 {
+		return "…"
 	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", handleIndex)
-	mux.HandleFunc("/stats", handleStats)
-	mux.HandleFunc("/rss", handleRSS)
-	mux.HandleFunc("/api/present", handlePresent)
-	mux.Handle("/static/", http.FileServer(http.FS(content)))
-	for path, file := range metaFiles {
-		mux.HandleFunc(path, serveMeta(file))
-	}
-
-	addr := ":8080"
-	log.Printf("listening on http://localhost%s  db=%s", addr, dbPath)
-	log.Fatal(http.ListenAndServe(addr, securityHeaders(mux)))
+	return string(r[:n]) + "…"
 }
 
 // metaFiles maps root-level well-known URLs to their embedded source files.
@@ -278,6 +346,35 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// parsePage parses a ?page= value, clamping to [1, maxPage]. Non-numeric or
+// below-1 values become 1.
+func parsePage(raw string) int {
+	p, err := strconv.Atoi(raw)
+	if err != nil || p < 2 {
+		return 1
+	}
+	if p > maxPage {
+		return maxPage
+	}
+	return p
+}
+
+// parseLimit parses a ?limit= value. Missing or non-numeric values use def;
+// numeric values are clamped to [1, max].
+func parseLimit(raw string, def, max int) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	if n < 1 {
+		return 1
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
 func handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -287,11 +384,7 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 	topic := r.URL.Query().Get("topic")
 	dateFilter := r.URL.Query().Get("date")
 	q := r.URL.Query().Get("q")
-	pageStr := r.URL.Query().Get("page")
-	page := 1
-	if p, err := strconv.Atoi(pageStr); err == nil && p > 1 {
-		page = p
-	}
+	page := parsePage(r.URL.Query().Get("page"))
 
 	recentDates := lastNDates(5)
 
@@ -335,6 +428,9 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 	totalPages := int(math.Ceil(float64(total) / float64(pageSize)))
 	if totalPages == 0 {
 		totalPages = 1
+	}
+	if page > totalPages {
+		page = totalPages
 	}
 
 	data := PageData{
@@ -416,8 +512,10 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 
 // handlePresent serves the article list for presentation mode as JSON. It
 // respects the topic/date filters, but only respects pagination if a page
-// was explicitly selected in the query string — otherwise it returns every
-// matching article so presentation mode isn't limited to the first page.
+// was explicitly selected in the query string — otherwise it returns up to
+// presentDefaultLimit matching articles (newest first; override with
+// ?limit=, clamped to presentMaxLimit) so presentation mode isn't limited
+// to the first page but can't dump the whole table either.
 func handlePresent(w http.ResponseWriter, r *http.Request) {
 	topic := r.URL.Query().Get("topic")
 	dateFilter := r.URL.Query().Get("date")
@@ -428,13 +526,10 @@ func handlePresent(w http.ResponseWriter, r *http.Request) {
 	var err error
 
 	if pageStr != "" {
-		page := 1
-		if p, perr := strconv.Atoi(pageStr); perr == nil && p > 1 {
-			page = p
-		}
-		_, articles, err = getArticles(topic, dateFilter, q, page)
+		_, articles, err = getArticles(topic, dateFilter, q, parsePage(pageStr))
 	} else {
-		articles, err = getAllArticles(topic, dateFilter, q)
+		limit := parseLimit(r.URL.Query().Get("limit"), presentDefaultLimit, presentMaxLimit)
+		articles, err = getAllArticles(topic, dateFilter, q, limit)
 	}
 
 	if err != nil {
@@ -454,15 +549,31 @@ const (
 	feedMaxLimit     = 500
 )
 
-// baseURL reconstructs this site's absolute origin from the request. Nginx
-// sets Host and X-Forwarded-Proto, so this is correct in production and in
-// local dev without a hardcoded domain or extra configuration.
-func baseURL(r *http.Request) string {
-	scheme := r.Header.Get("X-Forwarded-Proto")
-	if scheme == "" {
-		scheme = "http"
+// baseURL returns the site's canonical absolute origin (see siteBaseURL).
+// It is deliberately not reconstructed from r.Host or X-Forwarded-Proto:
+// both are attacker-controlled, and reflecting them would let a spoofed
+// request poison the links in the RSS feed.
+func baseURL() string {
+	return strings.TrimRight(siteBaseURL, "/")
+}
+
+// rssSelfURL builds the feed's atom:link self URL from known query params
+// only, instead of reflecting the raw request URI into the feed.
+func rssSelfURL(base, topic, date string, limit int) string {
+	v := url.Values{}
+	if topic != "" {
+		v.Set("topic", topic)
 	}
-	return scheme + "://" + r.Host
+	if date != "" {
+		v.Set("date", date)
+	}
+	if limit != feedDefaultLimit {
+		v.Set("limit", strconv.Itoa(limit))
+	}
+	if len(v) == 0 {
+		return base + "/rss"
+	}
+	return base + "/rss?" + v.Encode()
 }
 
 // rssPubDate converts a stored fetched_at into the RFC1123Z format RSS
@@ -503,7 +614,7 @@ func handleRSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	base := baseURL(r)
+	base := baseURL()
 
 	title := "Robot Overlord News"
 	switch {
@@ -557,7 +668,7 @@ func handleRSS(w http.ResponseWriter, r *http.Request) {
 			Language:      "en-us",
 			LastBuildDate: lastBuild,
 			AtomLink: rssAtomLink{
-				Href: base + r.URL.RequestURI(),
+				Href: rssSelfURL(base, topic, dateFilter, limit),
 				Rel:  "self",
 				Type: "application/rss+xml",
 			},
@@ -742,21 +853,30 @@ func splitTopics(raw string) []string {
 	return out
 }
 
+// likeEscaper neutralizes LIKE wildcards so user input matches literally
+// when the pattern uses ESCAPE '\'.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// escapeLike escapes LIKE metacharacters in s.
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
+}
+
 // articleFilter builds the WHERE clause (without the "WHERE" keyword) and its
 // bind args for the optional topic/date/search filters shared by getArticles,
 // getAllArticles, and getFeedArticles. Returns an empty clause when none of
 // the filters are set.
 func articleFilter(topic, date, q string) (string, []interface{}) {
-	const topicFilter = `',' || topic || ',' LIKE '%,' || ? || ',%'`
+	const topicFilter = `',' || topic || ',' LIKE '%,' || ? || ',%' ESCAPE '\'`
 	const dateFilter = `DATE(fetched_at) = ?`
-	const searchFilter = `(title LIKE '%' || ? || '%' OR summary LIKE '%' || ? || '%')`
+	const searchFilter = `(title LIKE '%' || ? || '%' ESCAPE '\' OR summary LIKE '%' || ? || '%' ESCAPE '\')`
 
 	var clauses []string
 	var args []interface{}
 
 	if topic != "" {
 		clauses = append(clauses, topicFilter)
-		args = append(args, topic)
+		args = append(args, escapeLike(topic))
 	}
 	if date != "" {
 		clauses = append(clauses, dateFilter)
@@ -764,7 +884,8 @@ func articleFilter(topic, date, q string) (string, []interface{}) {
 	}
 	if q != "" {
 		clauses = append(clauses, searchFilter)
-		args = append(args, q, q)
+		eq := escapeLike(q)
+		args = append(args, eq, eq)
 	}
 
 	return strings.Join(clauses, " AND "), args
@@ -809,10 +930,11 @@ func getArticles(topic, date, q string, page int) (int, []Article, error) {
 	return total, articles, err
 }
 
-// getAllArticles returns every article matching the topic/date filter, with
-// no pagination limit. Used by presentation mode when no page has been
-// explicitly selected.
-func getAllArticles(topic, date, q string) ([]Article, error) {
+// getAllArticles returns up to limit articles matching the topic/date/search
+// filters, newest first. Used by presentation mode when no page has been
+// explicitly selected; the limit is applied in SQL so a request can't
+// materialize the whole table in memory.
+func getAllArticles(topic, date, q string, limit int) ([]Article, error) {
 	clause, args := articleFilter(topic, date, q)
 	where := ""
 	if clause != "" {
@@ -820,7 +942,7 @@ func getAllArticles(topic, date, q string) ([]Article, error) {
 	}
 
 	const cols = `SELECT id, topic, COALESCE(title,''), COALESCE(url,''), COALESCE(summary,''), fetched_at, COALESCE(published_on,'') FROM news_results`
-	rows, err := db.Query(cols+where+` ORDER BY fetched_at DESC`, args...)
+	rows, err := db.Query(cols+where+` ORDER BY fetched_at DESC LIMIT ?`, append(append([]interface{}{}, args...), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -920,6 +1042,9 @@ var topicColors = []string{
 // pure hash over a short string, so it's called fresh on every render rather
 // than memoized -- a cache here would need locking to be safe across concurrent
 // requests, and would cost more than it saves.
+//
+// Keep in sync with topicColor() in static/favorites.js: both hash Unicode
+// code points into a uint32 with h = h*31 + r.
 func topicColor(topic string) string {
 	h := uint32(0)
 	for _, c := range strings.ToLower(topic) {
