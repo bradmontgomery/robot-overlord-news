@@ -39,4 +39,4 @@ Relies on `DEPLOY_HOST` and `SSH_KEY` from the repo-root `.envrc` (loaded by dir
 
 Report success when the service status shows:
 - `Active: active (running)`
-- Log line: `listening on http://localhost:8080`
+- Log line: `listening on http://127.0.0.1:8080`

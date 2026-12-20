@@ -152,7 +152,10 @@ func main() {
 		log.Fatalf("parse templates: %v", err)
 	}
 
-	addr := "127.0.0.1:8080"
+	addr := os.Getenv("NEWS_LISTEN_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
 	log.Printf("listening on http://%s  db=%s", addr, dbPath)
 	log.Fatal(newServer(addr, securityHeaders(newMux())).ListenAndServe())
 }
@@ -418,10 +421,13 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 		dailyCounts = nil
 	}
 
-	total, articles, err := getArticles(topic, dateFilter, q, page)
+	// Count first so an out-of-range ?page= is clamped before the paginated
+	// query runs; otherwise /?page=50 with 3 pages would fetch an empty page
+	// and then label it "page 3 of 3".
+	total, err := countArticles(topic, dateFilter, q)
 	if err != nil {
 		http.Error(w, "db error", 500)
-		log.Println("getArticles:", err)
+		log.Println("countArticles:", err)
 		return
 	}
 
@@ -431,6 +437,13 @@ func handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	if page > totalPages {
 		page = totalPages
+	}
+
+	_, articles, err := getArticles(topic, dateFilter, q, page)
+	if err != nil {
+		http.Error(w, "db error", 500)
+		log.Println("getArticles:", err)
+		return
 	}
 
 	data := PageData{
@@ -905,18 +918,32 @@ func scanArticles(rows *sql.Rows) ([]Article, error) {
 	return articles, rows.Err()
 }
 
-func getArticles(topic, date, q string, page int) (int, []Article, error) {
-	offset := (page - 1) * pageSize
-
+// countArticles returns the number of articles matching the optional
+// topic/date/search filters. Handlers use it to compute totalPages and clamp
+// the requested page before running the paginated query.
+func countArticles(topic, date, q string) (int, error) {
 	clause, args := articleFilter(topic, date, q)
 	where := ""
 	if clause != "" {
 		where = ` WHERE ` + clause
 	}
-
 	var total int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM news_results`+where, args...).Scan(&total); err != nil {
+	err := db.QueryRow(`SELECT COUNT(*) FROM news_results`+where, args...).Scan(&total)
+	return total, err
+}
+
+func getArticles(topic, date, q string, page int) (int, []Article, error) {
+	offset := (page - 1) * pageSize
+
+	total, err := countArticles(topic, date, q)
+	if err != nil {
 		return 0, nil, err
+	}
+
+	clause, args := articleFilter(topic, date, q)
+	where := ""
+	if clause != "" {
+		where = ` WHERE ` + clause
 	}
 
 	const cols = `SELECT id, topic, COALESCE(title,''), COALESCE(url,''), COALESCE(summary,''), fetched_at, COALESCE(published_on,'') FROM news_results`

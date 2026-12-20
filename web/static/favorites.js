@@ -42,7 +42,9 @@
   function formatDate(s) {
     if (!s) return "";
     var d = new Date(s);
-    if (isNaN(d.getTime())) return "";
+    // Unparseable dates fall back to the raw string (matches presentation.js);
+    // callers escape it for whatever context they render into.
+    if (isNaN(d.getTime())) return s;
     return d.toLocaleString(undefined, {
       month: "short",
       day: "numeric",

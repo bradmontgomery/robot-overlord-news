@@ -429,7 +429,7 @@ func TestHandlePresentLimitAndPage(t *testing.T) {
 
 func TestHandleIndexPageClamp(t *testing.T) {
 	setupApp(t)
-	for i := 0; i < 25; i++ {
+	for i := 0; i < 45; i++ { // 3 pages at pageSize=20
 		u := "https://example.com/p" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		insertArticle(t, "ai", "T", u, "s", "2026-01-02T00:00:00Z", "")
 	}
@@ -438,11 +438,12 @@ func TestHandleIndexPageClamp(t *testing.T) {
 		query string
 		want  string
 	}{
-		{"/?page=999999", "page 2 of 2"},
-		{"/?page=1000000", "page 2 of 2"},
-		{"/?page=-1", "page 1 of 2"},
-		{"/?page=abc", "page 1 of 2"},
-		{"/?page=2", "page 2 of 2"},
+		{"/?page=999999", "page 3 of 3"},
+		{"/?page=1000000", "page 3 of 3"},
+		{"/?page=50", "page 3 of 3"},
+		{"/?page=-1", "page 1 of 3"},
+		{"/?page=abc", "page 1 of 3"},
+		{"/?page=2", "page 2 of 3"},
 	} {
 		rec := httptest.NewRecorder()
 		handleIndex(rec, httptest.NewRequest("GET", c.query, nil))
@@ -450,8 +451,17 @@ func TestHandleIndexPageClamp(t *testing.T) {
 			t.Errorf("GET %s status = %d", c.query, rec.Code)
 			continue
 		}
-		if !strings.Contains(rec.Body.String(), c.want) {
+		body := rec.Body.String()
+		if !strings.Contains(body, c.want) {
 			t.Errorf("GET %s: body missing %q", c.query, c.want)
+		}
+		// An out-of-range page must render the clamped page's articles, not an
+		// empty list labelled with the last page number.
+		if !strings.Contains(body, `href="https://example.com/`) {
+			t.Errorf("GET %s: no article links rendered", c.query)
+		}
+		if strings.Contains(body, "No articles found") {
+			t.Errorf("GET %s: rendered empty state for a clamped page", c.query)
 		}
 	}
 }
