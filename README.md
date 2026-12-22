@@ -37,7 +37,7 @@ cd web && go build -o news_site .
 NEWS_DB=/path/to/news_data.db ./news_site
 ```
 
-The server listens on `http://localhost:8080`.
+The server listens on `http://127.0.0.1:8080` by default (override with `NEWS_LISTEN_ADDR`).
 
 Common tasks are in the `Makefile`: `make build`, `make run`, `make test`, `make fmt`, `make vet`.
 
@@ -46,6 +46,7 @@ Common tasks are in the `Makefile`: `make build`, `make run`, `make test`, `make
 | Variable | Default | Description |
 |---|---|---|
 | `NEWS_DB` | `../agent/news_data.db` | Path to the SQLite database |
+| `NEWS_LISTEN_ADDR` | `127.0.0.1:8080` | Address the HTTP server binds |
 
 ## Database
 

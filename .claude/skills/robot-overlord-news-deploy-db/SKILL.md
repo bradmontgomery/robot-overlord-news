@@ -45,5 +45,5 @@ ssh -i "$SSH_KEY" "${DEPLOY_USER:-ec2-user}@$HOST_IP" \
 ### Step 5: Report result
 
 - Confirm the service shows `active (running)`
-- Confirm the log line says `listening on http://localhost:8080` with no database warning
+- Confirm the log line says `listening on http://127.0.0.1:8080` with no database warning
 - If there's a warning like `unable to open database file`, report it and check that the upload succeeded

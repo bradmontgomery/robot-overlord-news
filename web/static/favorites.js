@@ -9,14 +9,13 @@
   ];
 
   function topicColor(topic) {
-    // Mirrors main.go's topicColor: Go's `int` is 64-bit and wraps on
-    // overflow, so BigInt + asIntN(64, ...) is needed to match exactly.
+    // Mirrors main.go's topicColor: both hash Unicode code points into a
+    // uint32 with h = h*31 + r (code point), wrapping on overflow.
     var h = 0n;
-    var lower = topic.toLowerCase();
-    for (var i = 0; i < lower.length; i++) {
-      h = BigInt.asIntN(64, h * 31n + BigInt(lower.charCodeAt(i)));
+    var chars = Array.from(String(topic).toLowerCase());
+    for (var i = 0; i < chars.length; i++) {
+      h = BigInt.asUintN(32, h * 31n + BigInt(chars[i].codePointAt(0)));
     }
-    if (h < 0n) h = -h;
     return TOPIC_COLORS[Number(h % BigInt(TOPIC_COLORS.length))];
   }
 
@@ -43,6 +42,8 @@
   function formatDate(s) {
     if (!s) return "";
     var d = new Date(s);
+    // Unparseable dates fall back to the raw string (matches presentation.js);
+    // callers escape it for whatever context they render into.
     if (isNaN(d.getTime())) return s;
     return d.toLocaleString(undefined, {
       month: "short",
@@ -154,8 +155,8 @@
       '<button class="favorite-btn favorited" type="button" aria-label="Remove from saved" title="Remove from saved">♥</button>' +
       '<div class="article-meta">' +
       topicHTML +
-      (published ? '<span class="published-on" title="Published on ' + escapeHTML(published) + '">' + escapeHTML(published) + "</span>" : "") +
-      (fetched ? '<span class="fetched-at" title="Article fetched on ' + escapeHTML(fetched) + '">' + escapeHTML(fetched) + "</span>" : "") +
+      (published ? '<span class="published-on" title="Published on ' + escapeAttr(published) + '">' + escapeHTML(published) + "</span>" : "") +
+      (fetched ? '<span class="fetched-at" title="Article fetched on ' + escapeAttr(fetched) + '">' + escapeHTML(fetched) + "</span>" : "") +
       "</div>" +
       "<h3>" +
       (href
@@ -168,14 +169,18 @@
     );
   }
 
+  // Escapes text for both HTML text and quoted-attribute contexts.
   function escapeHTML(s) {
-    var div = document.createElement("div");
-    div.textContent = s == null ? "" : String(s);
-    return div.innerHTML;
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function escapeAttr(s) {
-    return escapeHTML(s).replace(/"/g, "&quot;");
+    return escapeHTML(s);
   }
 
   function renderSavedView() {
