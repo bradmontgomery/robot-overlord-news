@@ -2,10 +2,8 @@
 name: robot-overlord-news-deploy
 description: |
   Build and deploy the robot-overlord-news Go web app to EC2.
-  Use when the user says things like: "deploy the app", "deploy the site",
-  "ship it", "push the latest code", "run a deploy", "update the server",
-  "deploy robot-overlord-news", or anything implying deploying the web app
-  code/binary to production.
+  Use whenever the user wants the web app's code or binary shipped, released,
+  or redeployed to production, including a bare "ship it".
   Do NOT use for uploading the news database — use robot-overlord-news-deploy-db
   for that.
 ---

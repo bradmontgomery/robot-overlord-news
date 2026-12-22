@@ -2,9 +2,7 @@
 name: robot-overlord-news-deploy-db
 description: |
   Upload a local SQLite news database to the robot-overlord-news EC2 server.
-  Use when the user says things like: "deploy the db", "upload the database",
-  "ship the db", "sync the news database", "update the db on the server",
-  "push news_data.db", or anything about copying the news database to production.
+  Use whenever the user wants the news database copied or synced to production.
   ALWAYS prompt for the source file path — never assume it, even if the user
   provides a path in their message, confirm it first.
   Do NOT use for deploying the web app binary or code changes — use

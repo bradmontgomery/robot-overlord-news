@@ -1,6 +1,6 @@
 ---
 name: backfill-news-gap
-description: Backfill missing days in the news agent's SQLite database (news_data.db) after the news agent failed to run on one or more dates. Use whenever the user says they missed running/collecting news on specific dates, mentions gap days in the news database, or asks to "backfill" news_results or news_summaries. Re-dates articles that were actually fetched late (on a subsequent run) but were published on the missing day, then regenerates that day's summary — so the missed day stops looking empty.
+description: Backfill missing days in the news agent's SQLite database after the news agent failed to run on one or more dates. Use whenever the user says they missed running/collecting news on specific dates, mentions gap days in the news database, or asks to "backfill" news_results or news_summaries. Re-dates articles that were actually fetched late (on a subsequent run) but were published on the missing day, then regenerates that day's summary — so the missed day stops looking empty.
 ---
 
 # Backfill a missing news day
@@ -37,6 +37,9 @@ the wrong rows corrupts history and there's no clean way to detect that after th
 1. **Confirm the DB path.** Use `$NEWS_DB_PATH` if set, otherwise `news_data.db` in
    `agent/`. Until the GPU box's cron is pointed at this repo, the live file may still be in
    the old `langchain_simple_demo` checkout; if both exist, ask which one.
+   Resolve it to an absolute path and check that the file exists. If it doesn't, stop and
+   ask: SQLite would silently create an empty database there. Use that one path, written
+   `<db-path>` below, for every query, the backup, and the summary.
 
 2. **Verify the gap yourself — don't trust the user's date list blindly.** Run:
 
@@ -50,7 +53,7 @@ the wrong rows corrupts history and there's no clean way to detect that after th
 3. **Back up the database before any write:**
 
    ```bash
-   cp news_data.db news_data.db.bak-$(date +%Y-%m-%d)-preupdate
+   cp "<db-path>" "<db-path>.bak-$(date +%Y-%m-%d)-preupdate"
    ```
 
 4. **Preview candidates before touching anything.** For each source date, count how many
@@ -88,7 +91,7 @@ the wrong rows corrupts history and there's no clean way to detect that after th
    a date and upserts into `news_summaries`:
 
    ```bash
-   cd agent && PYTHONPATH=src uv run python src/news/agent.py --summarize --day YYYY-MM-DD
+   cd agent && NEWS_DB_PATH="<db-path>" PYTHONPATH=src uv run python src/news/agent.py --summarize --day YYYY-MM-DD
    ```
 
    Run this once per missing date.

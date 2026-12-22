@@ -31,7 +31,7 @@ tools: web search (DuckDuckGo news / Tavily), store_result (SQLite)
 
 | Path | Purpose |
 |---|---|
-| `src/news/agent.py` | Self-contained news agent (raw primitives + SQLite). Relevance judge is a Noul decision model (`nimble:latest`) called via `typesafe-sdk` against Ollama's `/v1/systemone`: one yes/no request per article, delete if probability < `JUDGE_THRESHOLD`. The same pass deletes stale articles (`published_on` older than `MAX_ARTICLE_AGE_DAYS`) with a plain date comparison, logging each as an `article_excluded` metric. **No imports from shared/** |
+| `src/news/agent.py` | Self-contained news agent (raw primitives + SQLite). Relevance judge is a Noul decision model (`nimble:latest`) called via `typesafe-sdk` against Ollama's `/v1/systemone`: one yes/no request per article, delete if probability < `JUDGE_THRESHOLD`. The same pass deletes stale articles (`published_on` older than `MAX_ARTICLE_AGE_DAYS`) with a plain date comparison, logging each as an `article_excluded` metric. |
 | `src/news/metrics_report.py` | `make report` — renders `news_metrics.jsonl` to a static self-contained HTML page (stdlib only, hand-written inline SVG; **no plotting deps**). Groups runs into cohorts by the model config logged on their agent steps, and derives its failure breakdown from `error_type` rather than asserting a cause |
 | `tests/` | pytest suite — **maintain 100% statement coverage** |
 | `docs/` | `news-agent.md` (design, config), `news-agent-model-research.md` (model/context tuning) |

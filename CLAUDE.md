@@ -26,7 +26,7 @@ These are the review criteria. Changes that violate them get pushed back on, eve
 
 | Path | Contents |
 |---|---|
-| `web/main.go` | Entire web app: handlers, SQL, template funcs. ~600 lines, intentionally one file. |
+| `web/main.go` | Entire web app: handlers, SQL, template funcs. Intentionally one file. |
 | `web/templates/` | `base.html` (shell), `index.html`, `stats.html`, `histogram.html` (shared partial). |
 | `web/static/` | `style.css` + vanilla JS files (favorites, theme, theme-init, presentation). |
 | `web/static/meta/` | robots/humans/ai/llms/security.txt, served from the site root by `serveMeta` (main.go). |
@@ -63,9 +63,8 @@ a `',' || topic || ','` LIKE trick rather than a join.
 
 ## CSS: The `min-width: 0` Rule
 
-Two recent commits (`56f5c9b`, `5394cc1`) fixed the *same* bug in different places: a flex or grid
-child holding text refuses to shrink below its content width, so long labels force the whole page
-wider than the viewport on mobile.
+A flex or grid child holding text refuses to shrink below its content width, so long labels force
+the whole page wider than the viewport on mobile.
 
 - Any new flex/grid child that contains text needs `min-width: 0`.
 - `overflow: hidden` + `text-overflow: ellipsis` alone does **not** fix it.
